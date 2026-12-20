@@ -405,7 +405,7 @@ async function recentContext($: EngineInterface): Promise<string> {
 export function contextFrom(messages: readonly { role: string; text: string }[]): string {
   const lastUser = [...messages].reverse().find(m => m.role === 'user')
   const lastAssistant = lastAssistantText(messages)
-  return [lastUser ? `user: ${lastUser.text.slice(0, 400)}` : '', lastAssistant ? `assistant: ${lastAssistant.slice(-2000)}` : '']
+  return [lastUser ? `user: ${projectWords(lastUser.text).slice(0, 400)}` : '', lastAssistant ? `assistant: ${lastAssistant.slice(-2000)}` : '']
     .filter(Boolean)
     .join('\n')
 }
@@ -455,6 +455,26 @@ async function typedSkill($: EngineInterface, text: string): Promise<{ name: str
 const LEVEL_WORD = '(low|medium|high|xhigh|x-high|extra[- ]high|max|maximum)'
 const NAMED_LEVEL = new RegExp(`\\b${LEVEL_WORD}\\s+effort\\b|\\beffort(?:\\s+level)?\\s*(?:[:=]|to|at|of|on)?\\s*${LEVEL_WORD}\\b|\\bxhigh\\b`, 'gi')
 const LEVEL_OF: Record<string, Effort> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', 'x-high': 'xhigh', 'extra high': 'xhigh', 'extra-high': 'xhigh', max: 'max', maximum: 'max' }
+
+/**
+ * A Claude Project wraps what reaches a thread: the person's reply in a <wake>, the orchestrator's follow-up in a
+ * <relay>. These are the words inside (the orchestrator's note, else what it cites), so a reply "ok" is seen as short
+ * and the judge reads the task, not the wrapper. A relay may sit under a <project_claude_message> line. Anything else
+ * comes back as it is.
+ */
+export function projectWords(text: string): string {
+  const body = text.replace(/^\s*(?:<project_claude_message\b[^>\n]*>\s*)?/, '')
+  let found: string[] = []
+  if (/^<wake [^>]*>\s*<project /.test(body)) {
+    found = [...body.matchAll(/<message\b[^>]*\bfrom="human"[^>]*>([\s\S]*?)<\/message>/g)].map(m => m[1])
+  } else if (/^<relay from="coordinator"[ >]/.test(body)) {
+    const note = body.match(/<note>([\s\S]*?)<\/note>/)
+    found = note ? [note[1]] : [...body.matchAll(/<cited\b[^>]*>([\s\S]*?)<\/cited>/g)].map(m => m[1])
+  }
+  const words = found.map(w => w.trim()).filter(Boolean).join('\n')
+  const entity: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&amp;': '&' }
+  return words ? words.replace(/&(lt|gt|quot|#39|amp);/g, m => entity[m]) : text
+}
 
 /**
  * The level a prompt asks for by name ("max effort", "effort: high", "xhigh"), or nothing. The word effort must sit
@@ -4048,19 +4068,24 @@ Saved to ${out}.md and .json` }
   on('prompt.submit', async ($, e, next) => {
     await setTurnBusy($, true)
     turnCost = 0
+    const words = projectWords(e.text)
     // A landed handoff's card goes once the next message is sent.
     const card = await read($, handoffCard)
     if (card && (card.kind === 'done' || card.kind === 'copied')) await update($, handoffCard, () => null)
     const byPerson = e.origin.kind === 'composer' || e.origin.kind === 'bridge' || e.origin.kind === 'sdk'
+    // In a Claude Project a thread gets its work from the orchestrator, not from the person. It is judged for effort like
+    // any prompt, but it is not the person's own word: a level it names, or a "that's wrong" in it, is not taken as theirs.
+    const handedOn = e.origin.kind === 'projects-relay'
+    if (!byPerson && !handedOn) void proof($, `not judged: a prompt from ${e.origin.kind}`)
     // The handoff check runs for every message the person types, whatever the effort judge is doing (or whether Auto is on).
-    if (byPerson && !e.text.trim().startsWith('/') && !isFollowUp(e.text)) void checkHandoff($, e.text).catch(() => undefined)
+    if (byPerson && !words.trim().startsWith('/') && !isFollowUp(words)) void checkHandoff($, words).catch(() => undefined)
     const wantsEffort = await read($, isAuto)
     const wantsModel = await read($, isAutoModel)
     // A typed slash command is judged only when it is a skill or a custom command (what the person added); the app's own
     // (/compact, /clear, /model) and effortless's never are. The judge is told what the command is, since its name alone says little.
-    const slash = e.text.trim().startsWith('/')
-    const skill = slash && byPerson ? await typedSkill($, e.text) : undefined
-    if (!byPerson || (slash && !skill) || (!wantsEffort && !wantsModel)) return next(e)
+    const slash = words.trim().startsWith('/')
+    const skill = slash && byPerson ? await typedSkill($, words) : undefined
+    if ((!byPerson && !handedOn) || (slash && !skill) || (!wantsEffort && !wantsModel)) return next(e)
     // On a model where an effort change rewrites the cache, Auto waits instead of judging.
     const modelId = await $.session.model()
     await modelIs($, modelId)
@@ -4070,17 +4095,17 @@ Saved to ${out}.md and .json` }
     // A message with an image is never a bare follow-up: "fix this" plus a screenshot is new work.
     // Typed while a turn ran (e.turnId), it often steers that task: the judge is told, so it can keep the effort.
     const midTurn = e.turnId !== undefined && before !== null
-    const said = skill ? `${e.text}
+    const said = skill ? `${words}
 
-[This is a slash command that runs a skill: ${skill.description || skill.name}. Judge the work the skill will do.]` : e.text
+[This is a slash command that runs a skill: ${skill.description || skill.name}. Judge the work the skill will do.]` : words
     const shown = midTurn ? withMidTurn(withAttachments(said, e.attachments), before.effort) : withAttachments(said, e.attachments)
-    if (wantsEffort && before && before.by !== 'manual' && !e.attachments?.length && !slash && isFollowUp(e.text) && keepsEffort(e.text, await recentContext($).catch(() => ''))) {
+    if (wantsEffort && before && before.by !== 'manual' && !e.attachments?.length && !slash && isFollowUp(words) && keepsEffort(words, await recentContext($).catch(() => ''))) {
       await countPrompt($, before.effort, undefined, 0, 0)
-      void proof($, `follow-up "${e.text.trim()}": keeping ${before.effort}`)
+      void proof($, `follow-up "${words.trim()}": keeping ${before.effort}`)
       return next(e)
     }
     // "max effort", "effort: low": the person said the level, so it runs, past Min, Max and save mode, and no judge is asked.
-    const named = wantsEffort && !slash ? namedEffort(e.text) : undefined
+    const named = wantsEffort && byPerson && !slash ? namedEffort(words) : undefined
     if (named) {
       const inUse = await sessionModel($)
       const applied: Pick = { model: inUse, effort: named, why: 'you asked for it', by: 'named' }
@@ -4092,7 +4117,7 @@ Saved to ${out}.md and .json` }
       }
       if (!midTurn && routed) routed = null
       await countPrompt($, inUse !== 'haiku' ? named : undefined, 'named', 0, 0)
-      void proof($, `named level ${named} in "${e.text.slice(0, 50)}": no judge`)
+      void proof($, `named level ${named} in "${words.slice(0, 50)}": no judge`)
       $.ui.invalidate('ui.render')
       return next(e)
     }
@@ -4119,8 +4144,8 @@ Saved to ${out}.md and .json` }
       void proof(
         $,
         verdict
-          ? `judged by ${verdict.by} in ${ms} ms: ${verdict.model}/${verdict.effort} (${verdict.why}) for "${e.text.slice(0, 50)}"`
-          : `no verdict after ${ms} ms for "${e.text.slice(0, 50)}"`,
+          ? `judged by ${verdict.by} in ${ms} ms: ${verdict.model}/${verdict.effort} (${verdict.why}) for "${words.slice(0, 50)}"`
+          : `no verdict after ${ms} ms for "${words.slice(0, 50)}"`,
       )
       $.ui.invalidate('ui.render')
       if (verdict) {
@@ -4148,7 +4173,7 @@ Saved to ${out}.md and .json` }
           let to = wantsEffort && config.modelAuto === 'on' ? routeTo(verdict.model, inUse) : null
           // The last prompt ran on a cheaper model and this one says it was wrong: that is a miss. The retry runs on the
           // chat's own model, and so do the next few prompts.
-          if (routed && looksLikeRedo(e.text)) {
+          if (routed && byPerson && looksLikeRedo(words)) {
             stayUp = REDO_STAY_PROMPTS
             await update($, saved, old => ({ ...asSpent(old), redone: asSpent(old).redone + 1 }))
             void proof($, `redo after ${routed}: the next ${REDO_STAY_PROMPTS} prompts stay on ${inUse}`)

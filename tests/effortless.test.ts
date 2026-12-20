@@ -1,7 +1,7 @@
 import { describe, expect, mock, test as baseTest } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
-import { helperFloor, namedEffort, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, tipped, bounded, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, contextFrom, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS } from '../hooks/register'
+import { helperFloor, namedEffort, projectWords, hotVisible, looksLikeRedo, REDO_STAY_PROMPTS, routeWorth, syncPlan, tipped, bounded, handoffEvidence, parseHandoffAnswer, withJevKey, parseVerdict, capped, resetLabel, HANDOFF_PROMPT, handoffMessage, withAttachments, endsOnQuestion, keepsEffort, benchGrade, benchReport, judgeFailure, contextFrom, readConfig, asSpent, cacheColor, cacheLabel, cacheClock, cacheSafe, cacheTtlOf, mostlyCached, isFollowUp, parseJevAnswer, parseJevKey, savedText, forkOutcome, setupNext, setupBack, setupCounter, dashboardLines, flashColor, handoffGlowStep, weighted, handoffLook, isNewer, latestRelease, updateSnoozed, updateFailure, claudeCandidates, noClaudeHint, compactTranscript, judgeGlowSvg, judgeGlowAt, judgeBrightnessAt, JUDGE_RISE_MS, JUDGE_FADE_MS, JUDGE_STEP_MS, JUDGE_PIECE_MS } from '../hooks/register'
 import { ART_COLUMNS, artFrame, artPixel, MOVING } from '../hooks/art'
 import { isLight, lightHex, lightProps, setLight, setTheme, themedEls, themedSvg, tint, tintHex } from '../hooks/theme'
 import { importsOf, moduleLinks, moduleOf, relPath, withTouch } from '../hooks/agents'
@@ -139,6 +139,70 @@ describe('auto', () => {
     await step($)
 
     expect(sent[0]).toEqual({ model: 'claude-opus-5-5', effort: 'low' })
+  })
+
+  test('a Project thread\'s hand-off from the orchestrator is judged like a prompt; other machine messages are not', async ($, on) => {
+    engine(on)
+    const asked = judgeSays(on, '{"model":"opus","effort":"low","why":"small job"}')
+    const sent = recordSteps(on)
+
+    await $.prompt.submit({ text: 'list the files in the export folder', wait: false, origin: { kind: 'projects-relay' } })
+    await step($)
+    expect(sent[0].effort).toBe('low')
+
+    await $.prompt.submit({ text: 'now count the rows in each of them', wait: false, origin: { kind: 'projects-relay' } })
+    expect(asked.length).toBe(2)
+
+    await $.prompt.submit({ text: 'a background build finished without errors', wait: false, origin: { kind: 'task-notification' } })
+    expect(asked.length).toBe(2)
+  })
+
+  test('a level named in the orchestrator\'s hand-off is not taken as the person\'s: the judge decides', async ($, on) => {
+    engine(on)
+    const asked = judgeSays(on, '{"model":"opus","effort":"medium","why":"ordinary job"}')
+    const sent = recordSteps(on)
+
+    await $.prompt.submit({ text: 'use max effort and tidy the readme headings', wait: false, origin: { kind: 'projects-relay' } })
+    await step($)
+
+    expect(asked.length).toBe(1)
+    expect(sent[0].effort).toBe('medium')
+  })
+
+  const wake = (words: string) =>
+    `<wake reason="mention" current-time="2026-12-19T11:27:53Z">\n  <project id="chan_1" type="project">\n    <thread ts="cmsg_1">\n      <message trigger="true" from="human" trust="principal" author="A" surface="app" mention="true">${words}</message>\n    </thread>\n  </project>\n  <system-note>Sent from: Windows app</system-note>\n</wake>\n`
+
+  test('projectWords takes the words out of a Project\'s wrappers and leaves other text alone', () => {
+    expect(projectWords(wake('ok'))).toBe('ok')
+    expect(projectWords(wake('is a &lt; b &amp; c?'))).toBe('is a < b & c?')
+    expect(projectWords('<relay from="coordinator" session="s">\n  <cited id="c" author="user">\n      ask it for more\n  </cited>\n  <note>\n      Follow-up: list three more.\n  </note>\n</relay>')).toBe('Follow-up: list three more.')
+    expect(projectWords('<wake reason="thread-computer-status">\n  <project id="chan_1">\n  </project>\n</wake>')).toContain('<wake')
+    expect(projectWords('why does <message from="human">x</message> fail?')).toBe('why does <message from="human">x</message> fail?')
+    expect(projectWords('<project_claude_message id="m1">\n<relay from="coordinator">\n  <note>count the rows</note>\n</relay>')).toBe('count the rows')
+    expect(projectWords('<relay from="coordinatorx"><note>no</note></relay>')).toContain('<relay')
+  })
+
+  test('the judge\'s context shows the person\'s last words, not a Project wrapper', () => {
+    const text = contextFrom([{ role: 'user', text: wake('rename the export folder') }, { role: 'assistant', text: 'Done.' }])
+    expect(text).toContain('user: rename the export folder')
+    expect(text).not.toContain('<wake')
+  })
+
+  test('a wrapped "ok" in a Project thread keeps the effort, and a wrapped level by name is taken', async ($, on) => {
+    engine(on)
+    const asked = judgeSays(on, '{"model":"opus","effort":"high","why":"big job"}')
+    const sent = recordSteps(on)
+
+    await $.prompt.submit({ text: wake('rebuild the whole import pipeline'), wait: false, origin: { kind: 'composer' } })
+    await $.prompt.submit({ text: wake('ok'), wait: false, origin: { kind: 'composer' } })
+    await step($)
+    expect(asked.length).toBe(1)
+    expect(sent[0].effort).toBe('high')
+
+    await $.prompt.submit({ text: wake('use low effort for this one'), wait: false, origin: { kind: 'composer' } })
+    await step($)
+    expect(asked.length).toBe(1)
+    expect(sent[1].effort).toBe('low')
   })
 
   test('Auto switched off: the app effort goes out, not the pick the judge made while Auto was on', async ($, on) => {
