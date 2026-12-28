@@ -20,9 +20,12 @@ export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 // 80k requests of real Claude Code use, cache reads are about 76% of a session's cost, cache writes 16% and output 8%: effort
 // mostly changes how many tool calls a prompt makes, not what one answer writes, so all four are counted.
 const WEIGHT = { input: 1, write: 1.25, read: 0.1, out: 5 }
-// Changing effort between two requests keeps the prompt cache on these models only. On Fable 5.1 and older Opus
-// the next request rewrote 56-100% of the cache (measured), which costs more than any effort can save.
-export const cacheSafe = (modelId: string) => /(opus|sonnet)-5-5/.test(modelId)
+// Changing effort between two requests keeps the prompt cache from Opus/Sonnet 5.5 and Fable 5.2 on. On Fable 5.1 and
+// older Opus the next request rewrote 56-100% of the cache (measured), which costs more than any effort can save.
+export const cacheSafe = (modelId: string) => {
+  const m = /(opus|sonnet|fable)-(\d+)-(\d{1,2})(?!\d)/.exec(modelId)
+  return m !== null && Number(m[2]) * 100 + Number(m[3]) >= (m[1] === 'fable' ? 502 : 505)
+}
 // The accent the effort in the footer is written in: the brand violet, or Claude orange when the theme says so.
 let ACCENT = accent()
 /** Takes the theme the settings name; the accent and every drawing follow it. */
@@ -4304,7 +4307,7 @@ Saved to ${out}.md and .json` }
         {/* Hovering the level puts a box behind it, like the app's own effort pill. The spaces are its padding:
             Text has no padding of its own. */}
         {v.auto && v.pausedNow ? (
-          // Fable and older models: an effort change rewrites the cache there, so Auto waits.
+          // Older models (see cacheSafe): an effort change rewrites the cache there, so Auto waits.
           <Text dimColor hover={{ scope: 'effort', backgroundColor: HOVER_BOX }}>
             {' Paused '}
           </Text>
@@ -5158,7 +5161,7 @@ Saved to ${out}.md and .json` }
           ...nav(nextButton),
         ])
       }
-      return band('⏻ Auto on or off. ⚙ all settings. Auto pauses on Fable.', 24, [
+      return band('⏻ Auto on or off. ⚙ all settings. Auto pauses on older models.', 24, [
         ...nav(<Button key="setup-done" variant="primary" autoFocus label="Done" onPress={() => finishSetup($)} />),
       ])
     }
