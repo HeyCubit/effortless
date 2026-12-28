@@ -662,12 +662,17 @@ describe('footer text', () => {
 })
 
 describe('helpers', () => {
-  test('cacheSafe: effort may change on Opus 5.5 and Sonnet 5.5 only', () => {
+  test('cacheSafe: effort may change from Opus 5.5, Sonnet 5.5 and Fable 5.2 on', () => {
     expect(cacheSafe('claude-opus-5-5')).toBe(true)
     expect(cacheSafe('claude-sonnet-5-5[1m]')).toBe(true)
     expect(cacheSafe('claude-fable-5-1')).toBe(false)
     expect(cacheSafe('claude-opus-4-8')).toBe(false)
     expect(cacheSafe('claude-opus-5')).toBe(false)
+    // A dated id of Opus 5 is not a later minor version.
+    expect(cacheSafe('claude-opus-5-20260101')).toBe(false)
+    expect(cacheSafe('claude-opus-5-6[1m]')).toBe(true)
+    expect(cacheSafe('claude-sonnet-5-6')).toBe(true)
+    expect(cacheSafe('claude-fable-5-2')).toBe(true)
   })
 
   test('parseJevKey reads the key line, quoted or not, and nothing else', () => {
@@ -1389,7 +1394,7 @@ describe('setup guide', () => {
     await band.press({ key: 'setup-next' })
 
     // The last word: the footer's buttons and Fable; no step of ticks. Back goes to the look step.
-    expect(await drawn(band)).toContain('Auto pauses on Fable')
+    expect(await drawn(band)).toContain('Auto pauses on older models')
     expect(await band.find({ key: 'setup-box-timer' })).toBeUndefined()
     await band.press({ key: 'setup-back' })
     expect(await drawn(band)).toContain('4/4')
